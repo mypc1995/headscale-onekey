@@ -28,6 +28,7 @@ type App struct {
 	net        *NetMonitor
 	host       *HostMonitor
 	nodes      *NodeMonitor
+	derp       *DerpMonitor
 	joinKeys   *joinKeyStore
 	apiKeys    *joinKeyStore // 刚创建的 API key 一次性暂存，语义与预授权密钥一致
 	thresholds AlertThresholds
@@ -123,7 +124,88 @@ func main() {
 	// 样式和脚本的 URL 带上它，浏览器拿到的就是新 URL，不会再吃旧缓存。
 	assetVer := assetVersion(*staticDir)
 
-	funcs := template.FuncMap{
+	tmpl, err := template.New("").Funcs(templateFuncs(assetVer)).ParseGlob(filepath.Join(*tplDir, "*.html"))
+	if err != nil {
+		log.Fatalf("加载模板失败: %v", err)
+	}
+
+	hs := NewHSClient()
+	// 节点网速上报通道。没有令牌时整个接口关闭（返回 404），不暴露匿名写入入口。
+	reporter := newSpeedReporter(loadSpeedToken(*speedToken, *speedTokenFile))
+	if reporter.enabled() {
+		log.Printf("节点网速上报通道已启用（POST /api/speed）")
+	}
+	a := &App{
+		store: store, sessions: NewSessionManager(store.DB, secure), hs: hs, net: NewNetMonitor(),
+		host: NewHostMonitor(), nodes: NewNodeMonitor(hs, reporter.data), joinKeys: newJoinKeyStore(), apiKeys: newJoinKeyStore(), thresholds: defaultAlertThresholds(),
+		derp: NewDerpMonitor(newDerpSource(hs)),
+		tmpl: tmpl, port: *port, tplDir: *tplDir, staticDir: *staticDir, dataFile: *dbFile,
+		speed: reporter, login: newLoginGuard(), kdfSem: newKDFFence(), captcha: newCaptchaStore(),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /login", a.loginPage)
+	mux.HandleFunc("POST /login", a.loginPost)
+	mux.HandleFunc("GET /login/captcha.png", a.captchaImage)
+	mux.HandleFunc("GET /lang", a.setLanguage)
+	mux.Handle("/static/", a.staticHandler(*staticDir))
+	mux.Handle("GET /health", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }))
+	// 节点侧上报入口：走独立令牌认证，不经过管理员会话，因此挂在外层 mux 上。
+	mux.HandleFunc("POST /api/speed", reporter.handle)
+
+	p := http.NewServeMux()
+	p.HandleFunc("GET /", a.dashboard)
+	p.HandleFunc("GET /nodes", a.nodesPage)
+	p.HandleFunc("GET /users", a.usersPage)
+	p.HandleFunc("GET /keys", a.keysPage)
+	p.HandleFunc("GET /network", a.networkPage)
+	p.HandleFunc("GET /settings", a.settingsPage)
+	p.HandleFunc("GET /ops", a.opsPage)
+	p.HandleFunc("GET /admins", a.adminsPage)
+	p.HandleFunc("GET /api/netmon", a.netmonAPI)
+	p.HandleFunc("GET /api/derpmon", a.derpmonAPI)
+	p.HandleFunc("GET /api/monitor", a.monitorAPI)
+	a.registerActions(p)
+	mux.Handle("/", a.sessions.Wrap(p))
+
+	addr := ":" + *port
+	// 必须显式设置超时：http.ListenAndServe 的默认 Server 一个超时都没有，
+	// 慢速连接（Slowloris）可以把连接数占满，拖垮整台机器。
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           securityHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		// 同时在处理的连接数上限。
+		//
+		// net/http 没有 MaxConns 这种字段：ReadTimeout 之类只限制「单条连接
+		// 占多久」，不限制「同时有多少条连接」。慢速连接（Slowloris）可以
+		// 开成千上万条把文件描述符和内存堆满。超时都是 30/120 秒，堆起来
+		// 一样能拖垮机器。所以这里用 ConnState 回调自己数连接。
+		ConnState: newConnLimiter(256).hook(),
+	}
+	if tlsOn {
+		log.Printf("Headscale Admin 监听 %s（HTTPS）", addr)
+		if err := srv.ListenAndServeTLS(tlsCfg.CertPath, tlsCfg.KeyPath); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	log.Printf("Headscale Admin 监听 %s", addr)
+	if err := srv.ListenAndServe(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// templateFuncs 是模板里可用的函数集合。
+//
+// 抽成独立函数是为了让测试能用同一套函数去解析模板：模板里写错一个
+// 函数名，ParseGlob 就会直接失败，整个界面起不来——这种错必须有测试兜住。
+func templateFuncs(assetVer string) template.FuncMap {
+	return template.FuncMap{
 		"field":      fieldValue,
 		"nodeName":   nodeDisplayName,
 		"tf":         protoTime,
@@ -161,7 +243,19 @@ func main() {
 		},
 		"rate":  fmtRate,
 		"bytes": fmtBytes,
-		"pct":   func(v float64) string { return fmt.Sprintf("%.0f%%", v) },
+		// str 把任意值转成文本。词条里的占位符是 %s，而 PID 这类数字
+		// 得先转成字符串：直接塞 int 会渲染成 %!s(int=3668745)。
+		"str": func(v any) string { return fmt.Sprint(v) },
+		// joinInts 把端口列表拼成一行：监听端口要显示给人看，
+		// []int 直接交给 join 会变成 "[18080]"。
+		"joinInts": func(v []int) string {
+			parts := make([]string, 0, len(v))
+			for _, n := range v {
+				parts = append(parts, strconv.Itoa(n))
+			}
+			return strings.Join(parts, ", ")
+		},
+		"pct": func(v float64) string { return fmt.Sprintf("%.0f%%", v) },
 		"dict": func(pairs ...any) map[string]any {
 			m := map[string]any{}
 			for i := 0; i+1 < len(pairs); i += 2 {
@@ -169,78 +263,6 @@ func main() {
 			}
 			return m
 		},
-	}
-	tmpl, err := template.New("").Funcs(funcs).ParseGlob(filepath.Join(*tplDir, "*.html"))
-	if err != nil {
-		log.Fatalf("加载模板失败: %v", err)
-	}
-
-	hs := NewHSClient()
-	// 节点网速上报通道。没有令牌时整个接口关闭（返回 404），不暴露匿名写入入口。
-	reporter := newSpeedReporter(loadSpeedToken(*speedToken, *speedTokenFile))
-	if reporter.enabled() {
-		log.Printf("节点网速上报通道已启用（POST /api/speed）")
-	}
-	a := &App{
-		store: store, sessions: NewSessionManager(store.DB, secure), hs: hs, net: NewNetMonitor(),
-		host: NewHostMonitor(), nodes: NewNodeMonitor(hs, reporter.data), joinKeys: newJoinKeyStore(), apiKeys: newJoinKeyStore(), thresholds: defaultAlertThresholds(),
-		tmpl: tmpl, port: *port, tplDir: *tplDir, staticDir: *staticDir, dataFile: *dbFile,
-		speed: reporter, login: newLoginGuard(), kdfSem: newKDFFence(), captcha: newCaptchaStore(),
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /login", a.loginPage)
-	mux.HandleFunc("POST /login", a.loginPost)
-	mux.HandleFunc("GET /login/captcha.png", a.captchaImage)
-	mux.HandleFunc("GET /lang", a.setLanguage)
-	mux.Handle("/static/", a.staticHandler(*staticDir))
-	mux.Handle("GET /health", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }))
-	// 节点侧上报入口：走独立令牌认证，不经过管理员会话，因此挂在外层 mux 上。
-	mux.HandleFunc("POST /api/speed", reporter.handle)
-
-	p := http.NewServeMux()
-	p.HandleFunc("GET /", a.dashboard)
-	p.HandleFunc("GET /nodes", a.nodesPage)
-	p.HandleFunc("GET /users", a.usersPage)
-	p.HandleFunc("GET /keys", a.keysPage)
-	p.HandleFunc("GET /network", a.networkPage)
-	p.HandleFunc("GET /settings", a.settingsPage)
-	p.HandleFunc("GET /ops", a.opsPage)
-	p.HandleFunc("GET /admins", a.adminsPage)
-	p.HandleFunc("GET /api/netmon", a.netmonAPI)
-	p.HandleFunc("GET /api/monitor", a.monitorAPI)
-	a.registerActions(p)
-	mux.Handle("/", a.sessions.Wrap(p))
-
-	addr := ":" + *port
-	// 必须显式设置超时：http.ListenAndServe 的默认 Server 一个超时都没有，
-	// 慢速连接（Slowloris）可以把连接数占满，拖垮整台机器。
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           securityHeaders(mux),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      120 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20,
-		// 同时在处理的连接数上限。
-		//
-		// net/http 没有 MaxConns 这种字段：ReadTimeout 之类只限制「单条连接
-		// 占多久」，不限制「同时有多少条连接」。慢速连接（Slowloris）可以
-		// 开成千上万条把文件描述符和内存堆满。超时都是 30/120 秒，堆起来
-		// 一样能拖垮机器。所以这里用 ConnState 回调自己数连接。
-		ConnState: newConnLimiter(256).hook(),
-	}
-	if tlsOn {
-		log.Printf("Headscale Admin 监听 %s（HTTPS）", addr)
-		if err := srv.ListenAndServeTLS(tlsCfg.CertPath, tlsCfg.KeyPath); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
-	log.Printf("Headscale Admin 监听 %s", addr)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatal(err)
 	}
 }
 

@@ -49,6 +49,7 @@ sudo bash deploy-headscale-admin.sh --port 3001             # 2. 管理界面
 | 📦 | **零依赖控制台** — Go 单二进制 + 内联图标 + 纯 Go SQLite 驱动，无 CGO、无外部 CDN |
 | 🧩 | **全量网页配置** — 域名、端口、网段、DNS、DERP、ACL、TLS 证书、证书续期全部图形化，保存前备份 + `configtest` |
 | 📈 | **实时监控** — 本机 CPU/内存/负载/运行时长 + 节点在线/握手/版本/到期/路由 + 每 3 秒网速曲线 + 7 条告警规则 |
+| 📡 | **中继流量监控** — 读内核 TCP 表统计内置 DERP 的收发字节：实时速率、累计流量、曲线，并按对端出口 IP 分组 |
 | 🌐 | **节点级网速** — 节点侧 agent 上报累计流量，服务端按差值换算速率（控制面本身没有这个计数器） |
 | 🛡️ | **安全基线** — PBKDF2 口令摘要、HttpOnly 会话、全表单 CSRF、登录限速、撤权即吊销会话、**公网登录图形验证码**、**全站安全响应头与 CSP** |
 | ⚡ | **卡不死的控制面** — 外部命令全部带超时与可取消闸门，headscale 抽风时界面不会整体僵住 |
@@ -315,6 +316,15 @@ sudo bash deploy-headscale-admin.sh --binary ~/headscale-admin
 
 未接入任何通道时，每个节点的速度列显示占位「—」，鼠标悬停可见原因说明，其余监控数据不受影响。计数器回退（节点或代理重启）时当轮速率按 0 处理，不会出现负值。速率口径与实时网速面板一致，均为 KB/s 基准。
 
+**中继流量** — 内置 DERP 中继只转发 WireGuard 加密包，管理界面读本机内核的 TCP 表统计它在监听端口上的收发字节：客户端 → 中继、中继 → 客户端两个方向的实时速率、累计字节、速率曲线，并按**对端公网出口 IP** 分组列出谁在跑流量。
+
+- 采集用 `getsockopt(TCP_INFO)` 读内核的每连接累计计数，不解析任何明文，也不依赖 `ss`、`netstat` 之类的外部命令。
+- `getsockopt` 要一个可用的 fd，而直接 `open("/proc/<pid>/fd/N")` 对 socket 会返回 `ENXIO`（内核不允许重开别人的套接字）。这里用 `pidfd_getfd`（Linux 5.6+）从 headscale 进程借一个 fd 副本，因此**管理界面需要以 root 运行**。
+- 口径是 headscale 主监听端口（`listen_addr`）上的**全部**流量：API 与内置 DERP 共用这个端口，中继流量是 MB~GB 级、API 是 KB 级，量级差着好几个数量级。卡片上标着监听端口与 headscale PID，数字好不好认一眼就能核对。
+- 节点在 NAT 后面，headscale 并不知道节点的公网地址，所以只能按出口 IP 分组，**映射不到节点名**。要按节点精确统计得等上游暴露 per-node 计数器。
+- 累计值是「每条连接自建立起」的总量；连接在两次采样之间断开时，最后不到一个采样间隔的那点尾巴流量拿不到。
+- Windows 上按连接取字节数要依赖 ETW 通道，代价大又不稳定，这一项在该平台明确显示不支持，而不是摆一堆 0 让人误判成「没有流量」。
+
 **告警** — 内置 7 条规则：headscale 服务不是 active、CPU 超阈值、内存超阈值、1 分钟负载超过核数×倍率、节点离线、节点密钥过期、节点数据采集失败。
 
 | 变量 | 默认值 | 含义 |
@@ -323,7 +333,7 @@ sudo bash deploy-headscale-admin.sh --binary ~/headscale-admin
 | `HSA_ALERT_MEM` | 90 | 内存使用率百分比阈值 |
 | `HSA_ALERT_LOAD` | 2 | 1 分钟负载上限 = CPU 核数 × 该倍率 |
 
-**接口** — `GET /api/monitor` 需要登录，返回 `host`、`nodes`、`alerts`、`thresholds` 四部分，页面每 5 秒轮询一次；节点数据复用服务端 15 秒缓存，多开页面不会频繁调用 CLI。
+**接口** — `GET /api/monitor` 需要登录，返回 `host`、`nodes`、`alerts`、`thresholds` 四部分，页面每 5 秒轮询一次；节点数据复用服务端 15 秒缓存，多开页面不会频繁调用 CLI。中继流量另有 `GET /api/derpmon`（同样需要登录），页面每 3 秒轮询一次。
 
 <details>
 <summary><b>扩展方式：新增一个监控指标 / 告警规则</b></summary>

@@ -56,6 +56,7 @@ type opsData struct {
 	Net        NetSnapshot
 	Host       hostView
 	Nodes      NodeSnapshot
+	Derp       DerpSnapshot
 	Alerts     []MonitorAlert
 	Thresholds AlertThresholds
 	Service    string
@@ -175,6 +176,7 @@ func (a *App) opsPage(w http.ResponseWriter, r *http.Request) {
 		Net:        a.net.Snapshot(),
 		Host:       newHostView(hostSnap, lang),
 		Nodes:      newNodesView(nodeSnap, lang),
+		Derp:       a.derpSnapshot(),
 		Thresholds: a.thresholds,
 		Service:    nodeSnap.Service,
 		Version:    a.hs.Version(),
@@ -903,6 +905,24 @@ func (a *App) passwordChange(w http.ResponseWriter, r *http.Request) {
 func (a *App) netmonAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(a.net.Snapshot())
+}
+
+// derpmonAPI 供运维页定时刷新中继流量。
+func (a *App) derpmonAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(a.derpSnapshot())
+}
+
+// derpSnapshot 取中继流量快照。
+//
+// 监控没起来（测试里手工构造 App 时）返回一份「不支持」的快照，
+// 免得整页渲染 panic。
+func (a *App) derpSnapshot() DerpSnapshot {
+	if a.derp == nil {
+		return DerpSnapshot{Unsupported: true, Groups: []DerpGroup{}}
+	}
+	return a.derp.Snapshot()
 }
 
 // monitorAPI 返回本机资源、节点状态与当前告警，供运维页每 5 秒轮询。

@@ -122,6 +122,56 @@
   </div>
 </section>
 
+<section class="card" id="derpmon">
+  <div class="card-head">
+    <h2 class="card-title">{{icon "activity" 18}} {{t .Lang "section.derpmon"}}</h2>
+    <span class="badge {{if .Data.Derp.Available}}success{{else}}muted{{end}}" id="derp-status">{{if .Data.Derp.Available}}<span class="dot"></span>{{t .Lang "derp.live"}}{{else if .Data.Derp.Unsupported}}{{t .Lang "derp.unsupported"}}{{else}}{{t .Lang "derp.unavailable"}}{{end}}</span>
+  </div>
+  <div class="notice warn" id="derp-error" {{if .Data.Derp.Available}}hidden{{end}}>
+    {{icon "x" 17}}<span id="derp-error-text">{{if .Data.Derp.Unsupported}}{{t .Lang "derp.unsupported"}}{{else}}{{t .Lang "derp.unavailable"}}{{if .Data.Derp.Error}}：<span class="muted small">{{.Data.Derp.Error}}</span>{{end}}{{end}}</span>
+  </div>
+  <div id="derp-body" {{if not .Data.Derp.Available}}hidden{{end}}>
+    <div class="net-rates">
+      <div class="net-rate">
+        <div class="net-rate-label">{{icon "activity" 15}} {{t .Lang "derp.rxTitle"}}</div>
+        <div class="net-rate-value" id="derp-rx">{{rate .Data.Derp.RxRate}}</div>
+      </div>
+      <div class="net-rate">
+        <div class="net-rate-label">{{icon "activity" 15}} {{t .Lang "derp.txTitle"}}</div>
+        <div class="net-rate-value up" id="derp-tx">{{rate .Data.Derp.TxRate}}</div>
+      </div>
+    </div>
+    <svg class="spark" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="{{t .Lang "derp.spark"}}">
+      <polyline id="derp-rx-line" fill="none" stroke="var(--success)" stroke-width="2.5" points=""></polyline>
+      <polyline id="derp-tx-line" fill="none" stroke="var(--purple)" stroke-width="2" points=""></polyline>
+    </svg>
+    <div class="net-legend">
+      <span>{{t .Lang "derp.rxTotal"}} <b id="derp-rx-total">{{bytes .Data.Derp.RxBytes}}</b></span>
+      <span>{{t .Lang "derp.txTotal"}} <b id="derp-tx-total">{{bytes .Data.Derp.TxBytes}}</b></span>
+      <span>{{t .Lang "derp.conns"}} <b id="derp-conns">{{.Data.Derp.Conns}}</b></span>
+      <span class="muted" id="derp-scope" data-tpl="{{t .Lang "derp.scope" "__PORTS__" "__PID__"}}">{{t .Lang "derp.scope" (joinInts .Data.Derp.Ports) (str .Data.Derp.PID)}}</span>
+      <span class="muted" id="derp-updated" data-tpl="{{t .Lang "derp.updated" "__T__"}}">{{t .Lang "derp.updated" .Data.Derp.Updated}}</span>
+    </div>
+    <div class="table-wrap net-table">
+      <table>
+        <thead><tr><th>{{t .Lang "derp.peer"}}</th><th>{{t .Lang "derp.conns"}}</th><th>{{t .Lang "derp.rxTitle"}}</th><th>{{t .Lang "derp.txTitle"}}</th><th>{{t .Lang "derp.rxTotal"}}</th><th>{{t .Lang "derp.txTotal"}}</th></tr></thead>
+        <tbody id="derp-groups">
+          {{range .Data.Derp.Groups}}<tr>
+            <td><b>{{.Label}}</b></td>
+            <td class="small">{{.Conns}}</td>
+            <td class="small ok">{{rate .RxRate}}</td>
+            <td class="small accent">{{rate .TxRate}}</td>
+            <td class="small muted">{{bytes .RxBytes}}</td>
+            <td class="small muted">{{bytes .TxBytes}}</td>
+          </tr>{{end}}
+        </tbody>
+      </table>
+    </div>
+    <div class="empty" id="derp-empty" {{if .Data.Derp.Groups}}hidden{{end}}>{{icon "activity" 18}} {{t .Lang "derp.empty"}}</div>
+    <p class="hint">{{t .Lang "derp.note"}}</p>
+  </div>
+</section>
+
 <section class="card">
   <div class="card-head"><h2 class="card-title">{{icon "server" 18}} {{t .Lang "section.status"}}</h2></div>
   <div class="kv">
