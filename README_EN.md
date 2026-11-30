@@ -49,6 +49,7 @@ sudo bash deploy-headscale-admin.sh --port 3001             # 2. admin UI
 | 📦 | **Zero-dependency console** — single Go binary, inline icons, pure-Go SQLite driver: no CGO, no external CDN |
 | 🧩 | **Full web configuration** — domain, ports, prefixes, DNS, DERP, ACL, TLS certificates and renewal are all graphical; backup + `configtest` before every save |
 | 📈 | **Live monitoring** — host CPU/memory/load/uptime + per-node state, handshake, version, expiry and routes + 3-second bandwidth charts + 7 alert rules |
+| 📡 | **Relay traffic monitoring** — reads the kernel's TCP table for the embedded DERP's bytes: live rates, cumulative totals, charts, grouped by the peer's public exit IP |
 | 🌐 | **Per-node bandwidth** — a node-side agent reports cumulative counters and the server derives rates (the control plane has no such counter) |
 | 🛡️ | **Security baseline** — PBKDF2 password digests, HttpOnly sessions, CSRF on every form, login throttling, session revocation on demotion, **a graphical captcha on public logins**, **security response headers and a strict CSP** |
 | ⚡ | **A control plane that cannot wedge** — every external command has a timeout and a cancellable gate, so a stuck headscale call never freezes the whole UI |
@@ -321,6 +322,15 @@ Path `/ops`.
 
 With no channel connected, each node's speed column shows a "—" placeholder with the reason on hover; all other monitoring data is unaffected. When the counter fallback trips (node or agent restarted), that round's rate is treated as 0 rather than going negative. Rate units match the live bandwidth panel (KB/s base).
 
+**Relay traffic** — the embedded DERP relay only forwards encrypted WireGuard packets, so the admin UI reads the kernel's TCP table to count the bytes it moves on the listen port: live rates for both directions (client → relay and relay → client), cumulative bytes, a rate chart, and a breakdown **grouped by the peer's public exit IP**.
+
+- Collection uses `getsockopt(TCP_INFO)` to read the kernel's per-connection cumulative counters. No plaintext is inspected and no external command such as `ss` or `netstat` is required.
+- `getsockopt` needs a usable fd, and `open("/proc/<pid>/fd/N")` on a socket returns `ENXIO` (the kernel does not let you reopen someone else's socket). The collector borrows an fd copy from the headscale process with `pidfd_getfd` (Linux 5.6+), so **the admin UI has to run as root**.
+- The scope is **all** traffic on headscale's main listen port (`listen_addr`): the API and the embedded DERP share that port. Relay traffic is MB~GB while API traffic is KB — orders of magnitude apart — and the card names the listen port and the headscale PID, so the number can be checked at a glance.
+- Nodes sit behind NAT and headscale does not know their public addresses, so the breakdown is per exit IP and **cannot be mapped to node names**. Exact per-node accounting needs upstream to expose per-node counters.
+- Cumulative values mean "since this connection was established". A connection that drops between two samples loses the tail of less than one sampling interval.
+- On Windows, per-connection byte counters require an ETW channel: costly and unreliable, so this item is reported as unsupported there instead of showing a row of zeros that reads like "no traffic".
+
 **Alerts** — 7 built-in rules: headscale service is not active, CPU over threshold, memory over threshold, 1-minute load above cores×factor, node offline, node key expired, node data collection failed.
 
 | Variable | Default | Meaning |
@@ -329,7 +339,7 @@ With no channel connected, each node's speed column shows a "—" placeholder wi
 | `HSA_ALERT_MEM` | 90 | Memory usage percentage threshold |
 | `HSA_ALERT_LOAD` | 2 | 1-minute load ceiling = CPU cores × this factor |
 
-**Interface** — `GET /api/monitor` requires a login and returns `host`, `nodes`, `alerts` and `thresholds`; the page polls every 5 seconds and reuses the server's 15-second node cache, so opening several tabs does not hammer the CLI.
+**Interface** — `GET /api/monitor` requires a login and returns `host`, `nodes`, `alerts` and `thresholds`; the page polls every 5 seconds and reuses the server's 15-second node cache, so opening several tabs does not hammer the CLI. Relay traffic has its own `GET /api/derpmon` endpoint (also requires a login), polled every 3 seconds.
 
 <details>
 <summary><b>Extending: adding a monitoring metric or an alert rule</b></summary>

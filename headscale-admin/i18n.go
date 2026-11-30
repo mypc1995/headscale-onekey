@@ -249,7 +249,25 @@ var dict = map[string][2]string{
 	"net.updated":     {"更新于 %s，每 3 秒自动刷新", "Updated at %s, refreshes every 3s"},
 	"net.sparkDown":   {"下行速率曲线", "Download rate history"},
 	"net.sparkUp":     {"上行速率曲线", "Upload rate history"},
-	"confirm.restart": {"确认重启 headscale 服务？现有连接会短暂中断。", "Restart headscale? Existing connections will briefly drop."},
+
+	// 中继流量 / DERP relay traffic
+	"section.derpmon":  {"中继流量", "Relay traffic"},
+	"derp.live":        {"实时", "Live"},
+	"derp.unavailable": {"无法读取中继流量", "Relay traffic unavailable"},
+	"derp.unsupported": {"当前平台暂不支持采集中继流量", "Collecting relay traffic is not supported on this platform"},
+	"derp.rxTitle":     {"客户端 → 中继", "Client → relay"},
+	"derp.txTitle":     {"中继 → 客户端", "Relay → client"},
+	"derp.rxTotal":     {"累计接收", "Total received"},
+	"derp.txTotal":     {"累计发送", "Total sent"},
+	"derp.conns":       {"连接数", "Connections"},
+	"derp.peer":        {"对端出口 IP", "Peer exit IP"},
+	"derp.total":       {"累计流量", "Total traffic"},
+	"derp.empty":       {"当前没有中继连接", "No relay connections right now"},
+	"derp.scope":       {"口径：监听端口 %s　headscale PID %s", "Scope: listener port %s · headscale PID %s"},
+	"derp.updated":     {"更新于 %s，每 3 秒自动刷新", "Updated at %s, refreshes every 3s"},
+	"derp.spark":       {"中继流量速率曲线", "Relay traffic rate history"},
+	"derp.note":        {"DERP 只转发 WireGuard 加密包，这里只有字节数、没有内容。API 与内置 DERP 共用同一监听端口，统计的是该端口上的全部流量。", "DERP only relays encrypted WireGuard packets: bytes only, no content. The API and the embedded DERP share one listener, so this covers all traffic on that port."},
+	"confirm.restart":  {"确认重启 headscale 服务？现有连接会短暂中断。", "Restart headscale? Existing connections will briefly drop."},
 
 	// 确认弹窗（页内模态框，替代浏览器原生 confirm）
 	"modal.ok":     {"确定", "Confirm"},

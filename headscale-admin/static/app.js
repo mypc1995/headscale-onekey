@@ -136,6 +136,99 @@
   setInterval(refresh, 3000);
 })();
 
+// 中继流量面板
+(function () {
+  if (!document.getElementById('derpmon')) return;
+  function fmtRate(v) {
+    if (v >= 1024) return (v / 1024).toFixed(2) + ' MB/s';
+    if (v >= 1) return v.toFixed(1) + ' KB/s';
+    return Math.round(v * 1024) + ' B/s';
+  }
+  function fmtBytes(v) {
+    if (v >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB';
+    if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB';
+    if (v >= 1024) return (v / 1024).toFixed(1) + ' KB';
+    return v + ' B';
+  }
+  function points(vals, max) {
+    if (!vals || !vals.length) return '';
+    var w = 600, h = 100, step = vals.length > 1 ? w / (vals.length - 1) : w;
+    return vals.map(function (v, i) {
+      return (i * step).toFixed(1) + ',' + (h - Math.min(1, v / max) * h * 0.9).toFixed(1);
+    }).join(' ');
+  }
+  function setText(id, value) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+  // tpl 按占位符替换文案：data-tpl 里用 __PORTS__ 这类占位，
+  // 刷新时把真实值填回去，不用在 JS 里写两套语言。
+  function tpl(id, values) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    var t = el.getAttribute('data-tpl') || '';
+    values.forEach(function (v) { t = t.replace('__' + v[0] + '__', v[1]); });
+    el.textContent = t;
+  }
+  function renderDerp(s) {
+    if (!s) return;
+    var body = document.getElementById('derp-body');
+    if (body) body.hidden = !s.available;
+    var err = document.getElementById('derp-error');
+    if (err) err.hidden = !!s.available;
+    var status = document.getElementById('derp-status');
+    if (status) {
+      status.className = 'badge ' + (s.available ? 'success' : 'muted');
+      status.textContent = s.available
+        ? (isEn ? 'Live' : '实时')
+        : (s.unsupported
+          ? (isEn ? 'Not supported' : '当前平台暂不支持')
+          : (isEn ? 'Unavailable' : '无法读取'));
+    }
+    if (!s.available) return;
+    setText('derp-rx', fmtRate(s.rx_rate));
+    setText('derp-tx', fmtRate(s.tx_rate));
+    setText('derp-rx-total', fmtBytes(s.rx_bytes));
+    setText('derp-tx-total', fmtBytes(s.tx_bytes));
+    setText('derp-conns', s.conns);
+    tpl('derp-scope', [['PORTS', (s.ports || []).join(', ')], ['PID', s.pid || '-']]);
+    tpl('derp-updated', [['T', s.updated || '']]);
+    var rx = (s.history || []).map(function (p) { return p.rx; });
+    var tx = (s.history || []).map(function (p) { return p.tx; });
+    var max = Math.max.apply(null, rx.concat(tx).concat([1]));
+    var r = document.getElementById('derp-rx-line');
+    var x = document.getElementById('derp-tx-line');
+    if (r) r.setAttribute('points', points(rx, max));
+    if (x) x.setAttribute('points', points(tx, max));
+    var rows = document.getElementById('derp-groups');
+    if (rows) {
+      rows.innerHTML = '';
+      (s.groups || []).forEach(function (g) {
+        var tr = document.createElement('tr');
+        [[g.label, 'b'], [g.conns, 'small'], [fmtRate(g.rx_rate), 'small ok'],
+         [fmtRate(g.tx_rate), 'small accent'], [fmtBytes(g.rx_bytes), 'small muted'],
+         [fmtBytes(g.tx_bytes), 'small muted']].forEach(function (pair) {
+          var td = document.createElement('td');
+          td.className = pair[1];
+          td.textContent = pair[0];
+          tr.appendChild(td);
+        });
+        rows.appendChild(tr);
+      });
+    }
+    var empty = document.getElementById('derp-empty');
+    if (empty) empty.hidden = (s.groups || []).length > 0;
+  }
+  function refresh() {
+    fetch('/api/derpmon', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(renderDerp)
+      .catch(function () {});
+  }
+  refresh();
+  setInterval(refresh, 3000);
+})();
+
 // 配置页：按证书模式显示对应字段
 (function () {
   var sel = document.getElementById('tls_mode');
