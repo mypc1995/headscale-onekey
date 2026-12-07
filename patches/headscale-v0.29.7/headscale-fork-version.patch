@@ -1,0 +1,15 @@
+--- a/hscontrol/types/version.go
++++ b/hscontrol/types/version.go
+@@ -42,7 +42,11 @@
+ 
+ var GetVersionInfo = sync.OnceValue(func() *VersionInfo {
+ 	info := &VersionInfo{
+-		Version:   "dev",
++		// 本地构建的 fork 拿不到 VCS 版本信息，debug.ReadBuildInfo 会回落成
++		// "dev"。这里显式写清楚：它其实是 v0.29.7 加了 STUN 端点广播补丁，
++		// 免得运维把线上这个二进制当成官方版。版本检查只比对 major/minor，
++		// "+build" 后缀会被 parseVersion 剥掉，不影响数据库版本校验。
++		Version:   "v0.29.7+stun-patch",
+ 		Commit:    "unknown",
+ 		BuildTime: "unknown",
+ 		Go: GoInfo{

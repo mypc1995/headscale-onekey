@@ -65,6 +65,10 @@
 .PARAMETER GoProxy
     编译时用的 Go 代理。
 
+.PARAMETER LogMaxMB
+    日志轮转阈值（MB）。超过就把当前日志挪成 .1，最多保留 3 代。默认 5。
+    轮转在看门狗每次拉起进程前检查一次。
+
 .EXAMPLE
     .\deploy-headscale-admin.ps1 -HeadscaleBinary C:\src\headscale.exe `
         -ServerUrl http://192.168.1.10:8080 -BaseDomain hs.example.com
@@ -89,7 +93,8 @@ param(
     [string]$ServerUrl = '',
     [string]$BaseDomain = '',
     [string]$PrefixV4 = '100.64.0.0/10',
-    [string]$GoProxy = 'https://goproxy.cn,https://proxy.golang.org,direct'
+    [string]$GoProxy = 'https://goproxy.cn,https://proxy.golang.org,direct',
+    [int]$LogMaxMB = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -459,6 +464,16 @@ set "HSA_CONFIG_FILE=__HSCONFIG__
 set "HSA_RESTART_EXIT_CODE=__RESTARTCODE__
 set "HEADSCALE_CONFIG=__HSCONFIG__
 :loop
+rem Log rotation: when the log grows past the cap, move it to .1 and keep 3
+rem generations. Checked on every supervisor iteration (each process start).
+set "MAXLOG=__MAXLOG__
+set "LOGSIZE=0"
+if exist "%LOG%" for %%A in ("%LOG%") do set "LOGSIZE=%%~zA"
+if %LOGSIZE% GTR %MAXLOG% (
+    if exist "%LOG%.2" del /f /q "%LOG%.2"
+    if exist "%LOG%.1" move /y "%LOG%" "%LOG%.2" > nul
+    if exist "%LOG%" move /y "%LOG%" "%LOG%.1" > nul
+)
 "%~dp0headscale-admin.exe" %* >> "%LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="__RESTARTCODE__" (
@@ -479,6 +494,7 @@ $appRunContent = $appRunContent.Replace('__STATIC__', (Join-Path $AppDir 'static
 $appRunContent = $appRunContent.Replace('__TOKEN__', $SpeedToken)
 $appRunContent = $appRunContent.Replace('__HSBIN__', $HsBin)
 $appRunContent = $appRunContent.Replace('__HSCONFIG__', $HsConfig)
+$appRunContent = $appRunContent.Replace('__MAXLOG__', [string]($LogMaxMB * 1MB))
 $appRunContent = $appRunContent.Replace('__RESTARTCODE__', "$RestartCode")
 Set-Content -Path $AppRun -Value $appRunContent -Encoding ascii
 
@@ -543,6 +559,16 @@ setlocal
 set "LOG=__LOG__
 set "HEADSCALE_CONFIG=__HSCONFIG__
 :loop
+rem Log rotation: when the log grows past the cap, move it to .1 and keep 3
+rem generations. Checked on every supervisor iteration (each process start).
+set "MAXLOG=__MAXLOG__
+set "LOGSIZE=0"
+if exist "%LOG%" for %%A in ("%LOG%") do set "LOGSIZE=%%~zA"
+if %LOGSIZE% GTR %MAXLOG% (
+    if exist "%LOG%.2" del /f /q "%LOG%.2"
+    if exist "%LOG%.1" move /y "%LOG%" "%LOG%.2" > nul
+    if exist "%LOG%" move /y "%LOG%" "%LOG%.1" > nul
+)
 "%~dp0headscale.exe" serve %* >> "%LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 echo [%DATE% %TIME%] headscale exited with code %RC%, restarting in 3 seconds >> "%LOG%"
@@ -551,6 +577,7 @@ goto loop
 '@
     $hsRunContent = $hsRunContent.Replace('__LOG__', (Join-Path $HsLogDir 'headscale.log'))
     $hsRunContent = $hsRunContent.Replace('__HSCONFIG__', $HsConfig)
+    $hsRunContent = $hsRunContent.Replace('__MAXLOG__', [string]($LogMaxMB * 1MB))
     Set-Content -Path $HsRun -Value $hsRunContent -Encoding ascii
     Register-SupervisorTask -TaskName $TaskHs -ScriptPath $HsRun -WorkDir $HsDataDir
     Write-Info "headscale 计划任务已注册，日志: $(Join-Path $HsLogDir 'headscale.log')"

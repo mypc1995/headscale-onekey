@@ -93,6 +93,7 @@ sudo bash deploy-headscale-admin.sh --port 3001             # 2. 管理界面
 | `test-headscale-cli.sh` | Headscale CLI / 配置键只读沙盒验证 |
 | `test-headscale-admin.sh` | 管理界面编译、登录、验证码、双语、主题、网速、配置校验与 CSRF 验证 |
 | `test-headscale-admin-tls.sh` | 管理界面 HTTPS 全流程验证（隔离实例，不碰生产服务） |
+| `patches/headscale-v0.29.7/` | headscale 定制补丁与构建脚本（STUN 端点广播、DERP 韧性、版本自述） |
 
 ## 快速开始
 
@@ -150,6 +151,24 @@ sudo bash deploy-headscale.sh -u http://<公网IP>:18080 --tls-mode none \
   --prefix-v4 10.0.0.0/24 --public-ip <公网IP>
 ```
 
+### 1.5 定制补丁（可选，自建控制面推荐）
+
+上游 v0.29.7 有两个在自建控制面上会真实踩到的缺陷，仓库带了三份补丁和构建脚本：
+
+| 补丁 | 修的问题 |
+| --- | --- |
+| `headscale-stun-endpoint.patch` | STUN 端点被判定为"不值得广播"、不下发给 peer，NAT 后的节点只能绕 DERP 中继 |
+| `headscale-derp-resilience.patch` | 拉不到公共 DERP map 时 headscale 直接退出，整个 tailnet 跟着断 |
+| `headscale-fork-version.patch` | 源码构建的二进制版本自述为 `dev`，分不清是不是官方版 |
+
+```bash
+cd patches/headscale-v0.29.7
+./build-patched-headscale.sh          # 产物：out/headscale，版本显示 v0.29.7+stun-patch
+sudo bash ../../deploy-headscale.sh --binary ./out/headscale   # 跟官方部署同一个入口
+```
+
+细节见 [`patches/headscale-v0.29.7/README.md`](patches/headscale-v0.29.7/README.md)。
+
 ### 2. 部署管理界面
 
 默认监听 3001，内置账号体系。首次部署生成随机管理员密码并打印一次：
@@ -187,7 +206,7 @@ sudo bash deploy-headscale-admin.sh --binary ~/headscale-admin
 
 ## Windows Server 部署
 
-> 本节随 `feature/windows` 分支提供。
+> Windows Server 版与 Linux 版共用同一套管理界面代码，平台差异集中在下方表格里。
 
 管理界面（Headscale Admin）可以**原生跑在 Windows Server 上**，功能与 Linux 版一致：验证码、双语、主题、节点/用户/密钥管理、配置校验、运维监控一应俱全。
 
@@ -203,6 +222,7 @@ sudo bash deploy-headscale-admin.sh --binary ~/headscale-admin
 | 服务日志 | `journalctl -u headscale` | `C:\ProgramData\headscale\logs\headscale.log` | Windows 服务不写 stdout，部署脚本重定向到文件 |
 | 证书自动续期 | certbot + systemd timer | ❌ 手工更换 | 没有 certbot 也没有 timer，界面会明确提示 |
 | 主机 / 网卡监控 | `/proc` | `GetSystemTimes` / `GetIfTable2Ex` | 运维页的 CPU、内存、网卡流量都有真实数据 |
+| 中继（DERP）流量监控 | 内核 TCP 表 + `TCP_INFO` | ❌ 不支持 | Windows 下按连接取字节数要走 ETW 通道，暂未实现 |
 
 ### 准备 headscale.exe
 

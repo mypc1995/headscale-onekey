@@ -1,0 +1,191 @@
+--- a/hscontrol/state/state.go
++++ b/hscontrol/state/state.go
+@@ -3560,10 +3560,10 @@
+ 
+ // endpointBroadcastWorthy reports whether an endpoint-only delta is worth
+ // fanning out to peers as an incremental PeersChangedPatch. A delta that only
+-// adds STUN-derived endpoints — or only removes endpoints — is suppressed:
+-// bare STUN endpoints are unlikely to be open and churn a lot (the client
+-// re-derives those paths over disco anyway), and a pure shrink is not worth
+-// telling peers about. Suppressing this churn keeps peers' views stable.
++// removes endpoints is suppressed: a pure shrink is not worth telling peers
++// about. A delta that adds a STUN-derived endpoint with a public address is
++// broadcast as well: that endpoint is the node's current public address and
++// peers have no other way to learn it. See isPublicSTUNEndpoint.
+ //
+ // The decision is intentionally conservative: it gates the broadcast only,
+ // not storage. A suppressed delta is never resent on its own, so suppression
+@@ -3573,10 +3573,11 @@
+ // Limitation: headscale stores bare []netip.AddrPort with no per-endpoint
+ // type, so we can only classify the *new* request's endpoints (via the
+ // parallel newTypes slice). We therefore gate on whether any newly-added
+-// endpoint (present in new, absent from stored) is useful (non-STUN). When
+-// newTypes is absent or shorter than newEPs (older clients), the unknown
+-// endpoints are treated as useful, preserving the pre-existing always-broadcast
+-// behaviour and never hiding a genuinely new endpoint.
++// endpoint (present in new, absent from stored) is useful: either its type is
++// not STUN-derived, or it is a STUN-derived endpoint carrying a public
++// address. When newTypes is absent or shorter than newEPs (older clients), the
++// unknown endpoints are treated as useful, preserving the pre-existing
++// always-broadcast behaviour and never hiding a genuinely new endpoint.
+ func endpointBroadcastWorthy(
+ 	stored, newEPs []netip.AddrPort,
+ 	newTypes []tailcfg.EndpointType,
+@@ -3608,19 +3609,56 @@
+ 		if isUsefulEndpointType(t) {
+ 			return true
+ 		}
++
++		// A STUN-derived endpoint that carries a public address is the
++		// node's current public address: it is the only way other peers
++		// learn where to reach a NAT'd node, and it changes whenever the
++		// NAT re-maps the node's port. Broadcast it, otherwise peers keep
++		// dialling a dead port and the pair stays on DERP for good.
++		if isPublicSTUNEndpoint(ep, t) {
++			return true
++		}
+ 	}
+ 
+ 	return false
+ }
+ 
+ // isUsefulEndpointType reports whether an endpoint type is worth eagerly
+-// broadcasting to peers. STUN-derived endpoints are excluded because they are
+-// churny and unlikely to be directly reachable; magicsock's disco handles
+-// establishing those paths.
++// broadcasting to peers.
++//
++// STUN-derived endpoints are excluded here and handled by
++// isPublicSTUNEndpoint instead: they carry the node's current public
++// address, which needs a different test than "the type is not STUN".
+ func isUsefulEndpointType(t tailcfg.EndpointType) bool {
+ 	return t != tailcfg.EndpointSTUN && t != tailcfg.EndpointSTUN4LocalPort
+ }
+ 
++// isPublicSTUNEndpoint reports whether ep is a STUN-derived endpoint that
++// carries a globally routable address.
++//
++// Such an endpoint is the node's current public address. For a node behind
++// NAT it is the only address other peers can use, and it changes whenever
++// the NAT re-maps the node's port. Upstream headscale suppressed these
++// updates on the assumption that magicsock's disco would re-derive the path
++// on the peer side. It does not: a peer sends its disco pings to the
++// endpoints it already knows, and nothing back-fills a peer's public
++// address from the DERP path, so a suppressed STUN update leaves peers
++// dialling a dead port until the node re-announces its whole endpoint set.
++//
++// Only publicly routable addresses qualify. A STUN endpoint on a private
++// address is not reachable from outside the LAN and is not worth the churn.
++func isPublicSTUNEndpoint(ep netip.AddrPort, t tailcfg.EndpointType) bool {
++	switch t {
++	case tailcfg.EndpointSTUN, tailcfg.EndpointSTUN4LocalPort:
++	default:
++		return false
++	}
++
++	addr := ep.Addr()
++
++	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast()
++}
++
+ // buildMapRequestChangeResponse picks the narrowest broadcast for a processed
+ // MapRequest delta. Policy and route changes are handled by the caller.
+ //
+--- a/hscontrol/state/endpoint_test.go
++++ b/hscontrol/state/endpoint_test.go
+@@ -114,16 +114,18 @@
+ 
+ // TestEndpointBroadcastWorthy verifies the gate that decides whether an
+ // endpoint-only delta is worth fanning out to peers as an incremental
+-// PeersChangedPatch. A delta that only adds STUN-derived endpoints (or only
+-// removes endpoints) is suppressed: it is churny and unlikely to be useful,
+-// and disco's callMeMaybe re-derives STUN paths anyway. Only deltas that
+-// introduce a genuinely useful (non-STUN) endpoint are broadcast-worthy.
++// PeersChangedPatch. A delta that only removes endpoints is suppressed. A
++// delta that adds a STUN-derived endpoint carrying a public address is
++// broadcast: that endpoint is the node's current public address and peers
++// have no other way to learn it. A STUN endpoint on a private address is
++// not reachable from outside and stays suppressed.
+ func TestEndpointBroadcastWorthy(t *testing.T) {
+ 	local := netip.MustParseAddrPort("192.168.1.5:41641")
+ 	local2 := netip.MustParseAddrPort("192.168.1.6:41641")
+ 	stun := netip.MustParseAddrPort("203.0.113.7:41641")
+ 	stun2 := netip.MustParseAddrPort("203.0.113.8:41641")
+ 	portmap := netip.MustParseAddrPort("198.51.100.9:41641")
++	stunPrivate := netip.MustParseAddrPort("192.168.1.9:41641")
+ 
+ 	tests := []struct {
+ 		name    string
+@@ -133,17 +135,24 @@
+ 		want    bool
+ 	}{
+ 		{
+-			name:    "adds only a STUN endpoint - suppress",
++			name:    "adds only a STUN endpoint - broadcast",
+ 			stored:  []netip.AddrPort{local},
+ 			newEPs:  []netip.AddrPort{local, stun},
+ 			newType: []tailcfg.EndpointType{tailcfg.EndpointLocal, tailcfg.EndpointSTUN},
+-			want:    false,
++			want:    true,
+ 		},
+ 		{
+-			name:    "adds only STUN4LocalPort - suppress",
++			name:    "adds only STUN4LocalPort - broadcast",
+ 			stored:  []netip.AddrPort{local},
+ 			newEPs:  []netip.AddrPort{local, stun},
+ 			newType: []tailcfg.EndpointType{tailcfg.EndpointLocal, tailcfg.EndpointSTUN4LocalPort},
++			want:    true,
++		},
++		{
++			name:    "adds a STUN endpoint on a private address - suppress",
++			stored:  []netip.AddrPort{local},
++			newEPs:  []netip.AddrPort{local, stunPrivate},
++			newType: []tailcfg.EndpointType{tailcfg.EndpointLocal, tailcfg.EndpointSTUN},
+ 			want:    false,
+ 		},
+ 		{
+@@ -174,11 +183,11 @@
+ 			want:   true,
+ 		},
+ 		{
+-			name:    "only STUN endpoints churn (replace one STUN with another) - suppress",
++			name:    "only STUN endpoints churn (replace one STUN with another) - broadcast",
+ 			stored:  []netip.AddrPort{local, stun},
+ 			newEPs:  []netip.AddrPort{local, stun2},
+ 			newType: []tailcfg.EndpointType{tailcfg.EndpointLocal, tailcfg.EndpointSTUN},
+-			want:    false,
++			want:    true,
+ 		},
+ 		{
+ 			name:    "mixed add: one STUN and one useful - broadcast",
+--- a/hscontrol/state/maprequest_test.go
++++ b/hscontrol/state/maprequest_test.go
+@@ -281,6 +281,7 @@
+ 	require.NoError(t, err)
+ 
+ 	// Second request adds a single STUN-derived endpoint and nothing else.
++	// It carries a public address, so peers must learn it.
+ 	c, err := s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+ 		NodeKey:       stored.NodeKey,
+ 		DiscoKey:      stored.DiscoKey,
+@@ -290,14 +291,17 @@
+ 	})
+ 	require.NoError(t, err)
+ 
+-	require.Truef(t, c.IsEmpty(),
+-		"suppressed STUN-only endpoint delta must not emit a change, got reason=%q type=%q peersChanged=%v",
++	require.Falsef(t, c.IsEmpty(),
++		"a STUN-only endpoint delta must reach peers, got reason=%q type=%q peersChanged=%v",
+ 		c.Reason, c.Type(), c.PeersChanged)
++	require.Len(t, c.PeerPatches, 1, "expected a single endpoint patch")
++	require.Contains(t, c.PeerPatches[0].Endpoints, netip.MustParseAddrPort("198.51.100.7:41641"),
++		"the patch must carry the announced public STUN endpoint")
+ 
+ 	after, ok := s.GetNodeByID(nodeID)
+ 	require.True(t, ok)
+ 	require.Contains(t, after.Endpoints().AsSlice(), netip.MustParseAddrPort("198.51.100.7:41641"),
+-		"suppressed endpoint must still be stored")
++		"broadcast endpoint must still be stored")
+ }
+ 
+ // TestFirstEndpointsReachPeersEvenWhenSTUNOnly pins that the first endpoint

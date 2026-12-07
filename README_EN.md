@@ -94,6 +94,7 @@ sudo bash deploy-headscale-admin.sh --port 3001             # 2. admin UI
 | `test-headscale-cli.sh` | Read-only sandbox checks for the Headscale CLI and config keys |
 | `test-headscale-admin.sh` | Admin UI checks: build, login, captcha, i18n, themes, bandwidth, config validation and CSRF |
 | `test-headscale-admin-tls.sh` | End-to-end admin UI HTTPS checks on an isolated instance (never touches production) |
+| `patches/headscale-v0.29.7/` | Custom Headscale patches and build script (STUN endpoint broadcast, DERP resilience, version self-report) |
 
 ## Quick start
 
@@ -151,6 +152,24 @@ sudo bash deploy-headscale.sh -u http://<public-IP>:18080 --tls-mode none \
   --prefix-v4 10.0.0.0/24 --public-ip <public-IP>
 ```
 
+### 1.5 Custom patches (optional, recommended for a self-hosted control plane)
+
+Upstream v0.29.7 has two defects that a self-hosted control plane really hits; the repo ships three patches and a build script:
+
+| Patch | What it fixes |
+| --- | --- |
+| `headscale-stun-endpoint.patch` | STUN endpoints are treated as "not worth broadcasting" and never sent to peers, so nodes behind NAT can only relay through DERP |
+| `headscale-derp-resilience.patch` | Headscale exits outright when the public DERP map cannot be fetched, taking the whole tailnet down |
+| `headscale-fork-version.patch` | A source-built binary self-reports as `dev`, so there is no way to tell it apart from an official build |
+
+```bash
+cd patches/headscale-v0.29.7
+./build-patched-headscale.sh          # artifact: out/headscale, reports v0.29.7+stun-patch
+sudo bash ../../deploy-headscale.sh --binary ./out/headscale   # same entry point as the official deploy
+```
+
+Details in [`patches/headscale-v0.29.7/README.md`](patches/headscale-v0.29.7/README.md).
+
 ### 2. Deploy the admin UI
 
 Listens on port 3001 by default with a built-in account system. The first deployment generates a random admin password and prints it once:
@@ -188,7 +207,7 @@ sudo bash deploy-headscale-admin.sh --binary ~/headscale-admin
 
 ## Windows Server deployment
 
-> This section ships with the `feature/windows` branch.
+> The Windows Server build shares the same admin UI code as Linux; the differences are in the table below.
 
 The admin UI (Headscale Admin) runs **natively on Windows Server**, with the same feature set as on Linux: captcha, bilingual UI, themes, node/user/key management, config validation and ops monitoring all work the same way.
 
@@ -204,6 +223,7 @@ The control server (headscale) also runs on Windows, but **upstream publishes no
 | Service logs | `journalctl -u headscale` | `C:\ProgramData\headscale\logs\headscale.log` | Windows services don't write stdout; the deploy script redirects it to a file |
 | Automatic certificate renewal | certbot + systemd timer | ❌ replace manually | No certbot and no timer on Windows; the UI says so explicitly |
 | Host / NIC monitoring | `/proc` | `GetSystemTimes` / `GetIfTable2Ex` | CPU, memory and NIC counters on the ops page are real numbers |
+| Relay (DERP) traffic monitoring | kernel TCP table + `TCP_INFO` | ❌ not supported | Counting bytes per connection on Windows needs an ETW channel, not implemented yet |
 
 ### Preparing headscale.exe
 
